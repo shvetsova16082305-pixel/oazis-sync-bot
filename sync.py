@@ -54,6 +54,9 @@ if os.path.exists(_SITE):
     CFG["feed_only_chats"] = _s.get("feed_only_chats", [])
     CFG["multi_project_chats"] = _s.get("multi_project_chats", [])
     CFG["chat_alt_projects"] = _s.get("chat_alt_projects", {})
+    # проекты, которые переносим не в «Алтай обьекты», а в другой чат (Шерегеш → «Алтернатива Алтая»):
+    # {"Шермонт": {"chat": -100..., "thread": 4, "name": "Алтернатива Алтая"}}
+    CFG["alt_targets"] = _s.get("alt_targets", {})
     CFG["site"] = _s.get("site", {})
 STATE_PATH = os.path.join(HERE, "state.json")
 STATE = json.load(open(STATE_PATH, encoding="utf-8"))
@@ -241,28 +244,32 @@ def prune_seen():
             del seen[project]
 
 
-def copy(ids, thread, project, src_name, from_chat=None):
+def copy(ids, thread, project, src_name, from_chat=None, dest=None):
     ids = sorted(set(ids))
     from_chat = from_chat or SRC
+    dest = dest or DST
+    where = "" if dest == DST else f" [{(CFG['alt_targets'].get(project) or {}).get('name', dest)}]"
     if DRY:
-        log(f"[тест] {len(ids)} сообщ. «{src_name}» → «{project}» (#{thread})")
+        log(f"[тест] {len(ids)} сообщ. «{src_name}» → «{project}»{where} (#{thread})")
         return True
     for i in range(0, len(ids), 100):
-        r = api("copyMessages", chat_id=DST, message_thread_id=thread,
-                from_chat_id=from_chat, message_ids=ids[i:i + 100])
+        params = dict(chat_id=dest, from_chat_id=from_chat, message_ids=ids[i:i + 100])
+        if thread:
+            params["message_thread_id"] = thread
+        r = api("copyMessages", **params)
         if r.get("ok") and len(r.get("result") or []) == len(ids[i:i + 100]):
-            fix_links_after_copy(from_chat, ids[i:i + 100], [x["message_id"] for x in r["result"]])
+            fix_links_after_copy(from_chat, ids[i:i + 100], [x["message_id"] for x in r["result"]], dest)
         if not r.get("ok"):
             desc = r.get("description", "")
             log(f"ошибка копирования в «{project}»: {desc}")
             if "thread not found" not in desc.lower():
                 forget(from_chat, ids[i:i + 100])
-            if "thread not found" in desc.lower():
+            if "thread not found" in desc.lower() and dest == DST:
                 STATE["target_topics"].pop(str(thread), None)
                 return False
             return True  # сообщение удалено и т.п. — не повторяем
         time.sleep(1.5)
-    log(f"перенесено {len(ids)} сообщ. «{src_name}» → «{project}»")
+    log(f"перенесено {len(ids)} сообщ. «{src_name}» → «{project}»{where}")
     return True
 
 
@@ -304,12 +311,12 @@ def fb_put(path, data, method="PATCH"):
 LINKFIX = {}  # (chat_id, message_id) -> (site_id, feed_key, old_link)
 
 
-def fix_links_after_copy(from_chat, src_ids, new_ids):
+def fix_links_after_copy(from_chat, src_ids, new_ids, dest=None):
     """Заменяем на сайте ссылку на сообщение в чате Oazis ссылкой на его копию в «Алтай обьекты»."""
     site = CFG.get("site") or {}
     if not site.get("firebase") or DRY:
         return
-    dst = str(DST)
+    dst = str(dest or DST)
     for sid, nid in zip(src_ids, new_ids):
         fx = LINKFIX.pop((str(from_chat), sid), None)
         if not fx or not dst.startswith("-100"):
@@ -344,7 +351,8 @@ def push_feed(project, msg, where, from_target=False):
     s = str(chat)
     link = f"https://t.me/c/{s[4:]}/{msg['message_id']}" if s.startswith("-100") else ""
     if oazis and link:
-        feed_only = project in CFG.get("feed_only", []) or s in CFG.get("feed_only_chats", [])
+        feed_only = (project in CFG.get("feed_only", []) or s in CFG.get("feed_only_chats", [])) \
+            and project not in CFG.get("alt_targets", {})
         if feed_only:
             link = ""  # в «Алтай обьекты» не копируется — ссылку, которая брокеру не откроется, не ставим
         else:
@@ -396,6 +404,8 @@ def cycle(poll=0):
                 push_feed(proj, msg, "Алтай обьекты", from_target=True)
                 remember(proj, msg)  # уже лежит в топике — из чатов застройщика второй раз не несём
             continue
+        if str(chat) in {str(t.get("chat")) for t in CFG["alt_targets"].values()}:
+            continue  # чат, куда мы сами переносим (Алтернатива Алтая) — источником не считаем
         if chat != SRC:
             # отдельный чат с застройщиком: проект — по config.source_chats или по названию чата
             title = msg["chat"].get("title", "")
@@ -420,7 +430,7 @@ def cycle(poll=0):
             if is_duplicate(proj, msg, src_name):
                 continue
             push_feed(proj, msg, title)
-            if proj in feed_only or str(chat) in CFG.get("feed_only_chats", []):
+            if (proj in feed_only or str(chat) in CFG.get("feed_only_chats", [])) and proj not in CFG["alt_targets"]:
                 continue  # Шерегеш и т.п.: только на сайт, в «Алтай обьекты» не переносим
             key = (proj, src_name, chat)
         else:
@@ -450,6 +460,11 @@ def cycle(poll=0):
         if time.time() - p["since"] < 30 * 86400:
             still.append(p)
     for proj, src_name, chat, ids in batches:
+        alt = CFG["alt_targets"].get(proj)
+        if alt:
+            if alt.get("chat"):
+                copy(ids, alt.get("thread"), proj, src_name, chat, dest=int(alt["chat"]))
+            continue
         thread = target_thread(proj)
         if thread and copy(ids, thread, proj, src_name, chat):
             continue
