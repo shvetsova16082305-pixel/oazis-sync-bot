@@ -250,6 +250,8 @@ def copy(ids, thread, project, src_name, from_chat=None):
     for i in range(0, len(ids), 100):
         r = api("copyMessages", chat_id=DST, message_thread_id=thread,
                 from_chat_id=from_chat, message_ids=ids[i:i + 100])
+        if r.get("ok") and len(r.get("result") or []) == len(ids[i:i + 100]):
+            fix_links_after_copy(from_chat, ids[i:i + 100], [x["message_id"] for x in r["result"]])
         if not r.get("ok"):
             desc = r.get("description", "")
             log(f"ошибка копирования в «{project}»: {desc}")
@@ -298,9 +300,36 @@ def fb_put(path, data, method="PATCH"):
         log(f"сайт: не записалось ({type(e).__name__})")
 
 
+# Ссылки в чаты Oazis брокерам не открываются: после копирования в «Алтай обьекты» меняем их на копию.
+LINKFIX = {}  # (chat_id, message_id) -> (site_id, feed_key, old_link)
+
+
+def fix_links_after_copy(from_chat, src_ids, new_ids):
+    """Заменяем на сайте ссылку на сообщение в чате Oazis ссылкой на его копию в «Алтай обьекты»."""
+    site = CFG.get("site") or {}
+    if not site.get("firebase") or DRY:
+        return
+    dst = str(DST)
+    for sid, nid in zip(src_ids, new_ids):
+        fx = LINKFIX.pop((str(from_chat), sid), None)
+        if not fx or not dst.startswith("-100"):
+            continue
+        site_id, key, old = fx
+        new = f"https://t.me/c/{dst[4:]}/{nid}"
+        try:
+            obj = autoupdate._req(site["firebase"], f"/objects/{site_id}")
+            if obj and old in json.dumps(obj, ensure_ascii=False):
+                obj = json.loads(json.dumps(obj, ensure_ascii=False).replace(f'"{old}"', f'"{new}"'))
+                autoupdate._req(site["firebase"], f"/objects/{site_id}", "PUT", obj)
+            fb_put(f"/feed/{site_id}/{key}/link", new, method="PUT")
+        except Exception as e:
+            log(f"сайт: ссылка на копию не записалась ({type(e).__name__})")
+
+
 def push_feed(project, msg, where, from_target=False):
     """Новое сообщение из чата застройщика -> лента «Новое из чатов» на странице объекта."""
-    if re.search(r"oazis|оазис", where, re.I):
+    oazis = bool(re.search(r"oazis|оазис", where, re.I))
+    if oazis:
         where = "чат застройщика"  # внутренние чаты Oazis на сайте не называем
     site_id = (CFG.get("site") or {}).get("ids", {}).get(project)
     if not site_id:
@@ -314,6 +343,12 @@ def push_feed(project, msg, where, from_target=False):
     key = f"{abs(chat)}_{msg.get('media_group_id') or msg['message_id']}"
     s = str(chat)
     link = f"https://t.me/c/{s[4:]}/{msg['message_id']}" if s.startswith("-100") else ""
+    if oazis and link:
+        feed_only = project in CFG.get("feed_only", []) or s in CFG.get("feed_only_chats", [])
+        if feed_only:
+            link = ""  # в «Алтай обьекты» не копируется — ссылку, которая брокеру не откроется, не ставим
+        else:
+            LINKFIX[(s, msg["message_id"])] = (site_id, key, link)
     sender = msg.get("from") or {}
     item = {"t": msg["date"] * 1000, "chat": where, "kind": kind, "link": link,
             "from": " ".join(x for x in (sender.get("first_name"), sender.get("last_name")) if x)}
