@@ -116,6 +116,11 @@ def project_of(topic_name):
     return None
 
 
+def projects_named(text):
+    n = norm(text)
+    return {p["name"] for p in projects() if any(norm(k) in n for k in p["kw"])}
+
+
 def target_thread(project):
     for tid, name in STATE["target_topics"].items():
         if project_of(name) == project:
@@ -416,9 +421,12 @@ def cycle(poll=0):
                 proj = project_of(fname)
             # один застройщик — несколько объектов в чате (УГМК: Кедровый + Шермонт): смотрим на текст
             body = msg.get("text") or msg.get("caption") or ""
+            # в тексте/имени файла назван другой объект из списка чата, а «свой» не назван — несём туда
+            named = projects_named(body + " " + fname)
             for alt in CFG.get("chat_alt_projects", {}).get(str(chat), []):
-                if project_of(body) == alt or project_of(fname) == alt:
+                if alt in named and proj not in named:
                     proj = alt
+                    break
             if msg["chat"]["type"] == "private" or is_noise(msg, CFG.get("chat_min_text_length", 120)):
                 continue
             if not proj:
