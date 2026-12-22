@@ -32,6 +32,8 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           STATE_KEY: ${{ secrets.STATE_KEY }}
           PUBLIC_LOG: "1"
+          CLOCK_KEY: ${{ secrets.CLOCK_KEY }}
+          CLOCK_REPO: ${{ secrets.CLOCK_REPO }}
           LOOP_MINUTES: "330"
           SAVE_CMD: "bash secure.sh save"
         run: python3 sync.py

@@ -7,6 +7,7 @@ OazisSyncBot: переносит новые материалы из «Объек
 """
 import hashlib, json, os, re, sys, time, urllib.request, urllib.error
 import autoupdate
+import clock
 import minlot
 
 MINLOT_EVERY = 6 * 3600  # как часто сверять минимальные лоты с шахматками
@@ -507,6 +508,10 @@ def main():
     last_save = time.time()
     total_u = total_b = 0
     while time.time() < end - 60:
+        try:
+            clock.tick()  # часы для другого репозитория; сбой не мешает боту
+        except Exception as e:
+            print('часы:', type(e).__name__)
         n, b = cycle(poll=min(50, max(1, int(end - time.time() - 60))))
         total_u += n; total_b += b
         if time.time() - last_save > SAVE_EVERY and os.environ.get("SAVE_CMD"):
