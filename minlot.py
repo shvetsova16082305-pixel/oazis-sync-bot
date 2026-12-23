@@ -145,6 +145,9 @@ def write(base, req, site_id, res, source="шахматка"):
     o = req(base, f"/objects/{site_id}")
     if not o or not res:
         return False
+    g = o.get("grp") or {}  # цена из группы застройщика важнее шахматки, пока действует и ниже
+    if g.get("until", "") >= time.strftime("%Y-%m-%d") and g.get("price", 0) <= res["price"]:
+        return False
     text = f"мин. лот {fmt(res['price'])}"
     if res.get("resale"):
         text += f" · перепродажа от {fmt(res['resale']['price'])}"
