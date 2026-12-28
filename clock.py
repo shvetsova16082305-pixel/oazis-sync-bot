@@ -12,6 +12,7 @@ done, retry_at = set(), 0
 
 # Просрочки и без дел (Оксана 28.12): метки prosr-* в репозитории просрочек (PROSR_KEY / PROSR_REPO)
 PROSR = [("okk", "09:00", "10:30", range(5)), ("okk", "10:30", "12:00", (5, 6)), ("okk", "17:00", "18:00", range(7))]
+PROSR_FROM = "202612281031"  # утро 28.12 уже отправлено вручную
 PROSR_PAGE = range(8, 21)  # страница — каждый час 8:05–20:50
 
 
@@ -36,7 +37,7 @@ def tick_prosr(now, push=push_tag):
         return
     hm, tags = now.strftime("%H:%M"), []
     for mode, a, b, days in PROSR:
-        if now.weekday() in days and a <= hm <= b:
+        if now.weekday() in days and a <= hm <= b and f"{now:%Y%m%d}{a.replace(':', '')}" >= PROSR_FROM:
             tags.append(f"prosr-okk-{now:%Y%m%d}-{a.replace(':', '')}")
     if now.hour in PROSR_PAGE and 5 <= now.minute <= 50:
         tags.append(f"prosr-page-{now:%Y%m%d%H}")
